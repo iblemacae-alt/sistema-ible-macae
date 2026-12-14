@@ -71,7 +71,7 @@ def fazer_logout():
 
 
 def gerar_backup_completo():
-    """Cria uma cópia consistente do SQLite + pasta fotos_alunos em arquivo ZIP."""
+    """Cria uma cópia consistente do banco (Turso na nuvem ou SQLite local) + pasta fotos_alunos em arquivo ZIP."""
     pasta_backups = "backups"
     os.makedirs(pasta_backups, exist_ok=True)
 
@@ -80,12 +80,50 @@ def gerar_backup_completo():
     zip_nome = f"backup_escola_{timestamp}.zip"
     zip_caminho = os.path.join(pasta_backups, zip_nome)
 
-    origem = sqlite3.connect("escola.db")
-    destino = sqlite3.connect(db_temp)
-    with destino:
-        origem.backup(destino)
-    destino.close()
-    origem.close()
+    tem_turso = bool(os.environ.get("TURSO_DATABASE_URL"))
+    try:
+        if not tem_turso and "TURSO_DATABASE_URL" in st.secrets:
+            tem_turso = True
+    except Exception:
+        pass
+
+    if os.path.exists("escola.db") and not tem_turso:
+        origem = sqlite3.connect("escola.db")
+        destino = sqlite3.connect(db_temp)
+        with destino:
+            origem.backup(destino)
+        destino.close()
+        origem.close()
+    else:
+        # Exporta todas as tabelas e registros do Turso na nuvem para um ficheiro SQLite real
+        conn_nuvem = conectar()
+        cur_nuvem = conn_nuvem.cursor()
+        cur_nuvem.execute("SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        tabelas = cur_nuvem.fetchall()
+
+        destino = sqlite3.connect(db_temp)
+        cur_dest = destino.cursor()
+
+        for tab in tabelas:
+            nome_t = tab["name"]
+            sql_create = tab["sql"]
+            if sql_create:
+                cur_dest.execute(sql_create)
+            cur_nuvem.execute(f"SELECT * FROM {nome_t}")
+            linhas = cur_nuvem.fetchall()
+            if linhas:
+                cols = list(linhas[0].keys())
+                placeholders = ", ".join(["?"] * len(cols))
+                cols_str = ", ".join(cols)
+                for row in linhas:
+                    cur_dest.execute(
+                        f"INSERT INTO {nome_t} ({cols_str}) VALUES ({placeholders})",
+                        tuple(row[c] for c in cols),
+                    )
+
+        destino.commit()
+        destino.close()
+        conn_nuvem.close()
 
     with zipfile.ZipFile(zip_caminho, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.write(db_temp, arcname="escola.db")
