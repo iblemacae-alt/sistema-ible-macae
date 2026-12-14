@@ -51,9 +51,10 @@ MODULOS_SUGERIDOS = {
 
 
 def garantir_colunas_historico_turmas():
+    """Garante colunas extras de histórico de encerramento na tabela turmas sem afetar dados existentes."""
     if st.session_state.get("_colunas_turmas_ok"):
         return
-    """Garante colunas extras de histórico de encerramento na tabela turmas sem afetar dados existentes."""
+
     conn = conectar()
     cursor = conn.cursor()
     cursor.execute("PRAGMA table_info(turmas)")
@@ -65,7 +66,7 @@ def garantir_colunas_historico_turmas():
     # Padroniza eventuais turmas antigas marcadas como ENCERRADA para CONCLUIDA
     cursor.execute("UPDATE turmas SET status = 'CONCLUIDA' WHERE status = 'ENCERRADA'")
     conn.commit()
-st.session_state["_colunas_turmas_ok"] = True
+    st.session_state["_colunas_turmas_ok"] = True
     conn.close()
 
 
