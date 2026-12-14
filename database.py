@@ -27,6 +27,13 @@ def _obter_credenciais_turso():
     return url, token.strip()
 
 
+@st.cache_resource
+def _obter_cliente_turso_cached(url, token):
+    """Mantém o cliente HTTP do Turso reutilizável em memória para evitar handshake SSL a cada clique."""
+    import libsql_client
+    return libsql_client.create_client_sync(url=url, auth_token=token)
+
+
 class _RowDict(dict):
     """Permite acessar colunas tanto por nome (row['nome']) quanto por índice (row[0])."""
     def __init__(self, columns, values):
@@ -71,8 +78,10 @@ class _TursoHttpCursor:
         return self
 
     def executemany(self, sql, seq_of_params):
-        for params in seq_of_params:
-            self.execute(sql, params)
+        import libsql_client
+        stmts = [libsql_client.Statement(sql, list(p)) for p in seq_of_params]
+        if stmts:
+            self._client.batch(stmts)
         return self
 
     def fetchone(self):
@@ -92,8 +101,7 @@ class _TursoHttpCursor:
 
 class _TursoHttpConn:
     def __init__(self, url, token):
-        import libsql_client
-        self._client = libsql_client.create_client_sync(url=url, auth_token=token)
+        self._client = _obter_cliente_turso_cached(url, token)
 
     def cursor(self):
         return _TursoHttpCursor(self._client)
@@ -105,10 +113,8 @@ class _TursoHttpConn:
         pass
 
     def close(self):
-        try:
-            self._client.close()
-        except Exception:
-            pass
+        # Não fecha o cliente cacheado para reutilizar nas próximas consultas
+        pass
 
 
 def conectar():
@@ -141,11 +147,12 @@ def registrar_log(usuario_info, modulo, acao, detalhes=""):
         pass
 
 
-def inicializar_banco():
+@st.cache_resource
+def _executar_migracao_inicial_uma_vez():
+    """Executa CREATE TABLE / ALTER TABLE apenas uma única vez no servidor, e não a cada clique."""
     conn = conectar()
     cursor = conn.cursor()
 
-    # Tabela de Funcionários / Usuários (Tela 5)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS funcionarios (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -169,7 +176,6 @@ def inicializar_banco():
     )
     """)
 
-    # Tabela de Alunos (Tela 3)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS alunos (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -221,20 +227,6 @@ def inicializar_banco():
     )
     """)
 
-    novas_colunas = [
-        ("carga_horaria", "INTEGER DEFAULT 92"),
-        ("inicio_previsto", "TEXT"),
-        ("dia_semana_curso", "TEXT"),
-        ("horario_curso", "TEXT"),
-        ("valor_total_cheio", "REAL DEFAULT 0.0"),
-    ]
-    for col, tipo in novas_colunas:
-        try:
-            cursor.execute(f"ALTER TABLE alunos ADD COLUMN {col} {tipo}")
-        except Exception:
-            pass
-
-    # Tabela de Contratos / Períodos (Renovação de Matrícula)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS aluno_contratos (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -257,7 +249,6 @@ def inicializar_banco():
     )
     """)
 
-    # Tabela de Parcelas do Aluno
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS aluno_parcelas (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -271,12 +262,6 @@ def inicializar_banco():
     )
     """)
 
-    try:
-        cursor.execute("ALTER TABLE aluno_parcelas ADD COLUMN contrato_id INTEGER DEFAULT 0")
-    except Exception:
-        pass
-
-    # Tabela de Feriados e Recessos (Tela 10)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS feriados (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -286,7 +271,6 @@ def inicializar_banco():
     )
     """)
 
-    # Tabela de Turmas (Tela 6)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS turmas (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -308,13 +292,6 @@ def inicializar_banco():
     )
     """)
 
-    for col_t, tipo_t in [("data_conclusao", "TEXT DEFAULT ''"), ("observacao_encerramento", "TEXT DEFAULT ''")]:
-        try:
-            cursor.execute(f"ALTER TABLE turmas ADD COLUMN {col_t} {tipo_t}")
-        except Exception:
-            pass
-
-    # Tabela de Alunos vinculados na Turma
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS turma_alunos (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -325,7 +302,6 @@ def inicializar_banco():
     )
     """)
 
-    # Tabela de Módulos da Turma
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS turma_modulos (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -336,7 +312,6 @@ def inicializar_banco():
     )
     """)
 
-    # Tabela de Frequência do Diário (Tela 9)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS diario_frequencia (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -349,7 +324,6 @@ def inicializar_banco():
     )
     """)
 
-    # Tabela de Notas por Módulo do Diário (Tela 9)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS diario_notas (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -363,7 +337,6 @@ def inicializar_banco():
     )
     """)
 
-    # Tabela de Observações da Coordenação (Tela 9)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS diario_observacoes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -374,7 +347,6 @@ def inicializar_banco():
     )
     """)
 
-    # Tabela de Irregularidades Lançadas pelo Professor (RPI / IR)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS rpi_professor (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -387,7 +359,6 @@ def inicializar_banco():
     )
     """)
 
-    # Tabela de Auditoria / Logs do Sistema (Exclusivo Administrador)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS logs_sistema (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -401,7 +372,6 @@ def inicializar_banco():
     )
     """)
 
-    # Cria o usuário administrador padrão se não existir ninguém cadastrado
     cursor.execute("SELECT COUNT(*) FROM funcionarios")
     if cursor.fetchone()[0] == 0:
         cursor.execute("""
@@ -418,6 +388,11 @@ def inicializar_banco():
 
     conn.commit()
     conn.close()
+    return True
+
+
+def inicializar_banco():
+    _executar_migracao_inicial_uma_vez()
 
 
 if __name__ == "__main__":
