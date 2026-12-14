@@ -58,9 +58,10 @@ def somar_meses(data_base, meses):
 
 
 def inicializar_estrutura_renovacao():
+    """Cria tabela aluno_contratos, adiciona contrato_id em aluno_parcelas e migra contratos existentes."""
     if st.session_state.get("_estrutura_renovacao_ok"):
         return
-    """Cria tabela aluno_contratos, adiciona contrato_id em aluno_parcelas e migra contratos existentes."""
+
     conn = conectar()
     cursor = conn.cursor()
 
@@ -133,7 +134,7 @@ def inicializar_estrutura_renovacao():
         """, (primeiro_contrato_id, al["id"]))
 
     conn.commit()
-st.session_state["_estrutura_renovacao_ok"] = True
+    st.session_state["_estrutura_renovacao_ok"] = True
     conn.close()
 
 
